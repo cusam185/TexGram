@@ -3,8 +3,7 @@ name: TexGram APK
 on:
   workflow_dispatch:
   push:
-    branches:
-      - master
+    branches: [master]
 
 permissions:
   contents: read
@@ -15,11 +14,148 @@ jobs:
     timeout-minutes: 180
 
     steps:
-      - name: Download source
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           submodules: recursive
           persist-credentials: false
+
+      - name: TexGram Mods
+        shell: python
+        run: |
+          from pathlib import Path
+          import re
+
+          root = Path('TMessagesProj/src/main')
+          ui = root / 'java/org/telegram/ui'
+
+          pkg = 'io.github.cusam185.texgram'
+          props = Path('gradle.properties')
+          old = re.search(r'(?m)^APP_PACKAGE=(\S+)', props.read_text())[1]
+          props.write_text(props.read_text().replace('APP_PACKAGE='+old, 'APP_PACKAGE='+pkg))
+
+          for f in Path('.').rglob('google-services.json'):
+              f.write_text(f.read_text().replace(old, pkg))
+
+          res = root / 'res/drawable'
+          res.mkdir(exist_ok=True)
+
+          (res/'texgram_icon.xml').write_text("""
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+            android:width="108dp" android:height="108dp"
+            android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#090611" android:pathData="M0,0H108V108H0Z"/>
+            <path android:fillColor="#271046" android:pathData="M15,27H94L82,46H67L56,88H31L42,46H10Z"/>
+            <path android:fillColor="#8434EF" android:pathData="M22,30H90L80,43H64L53,84H36L47,43H15Z"/>
+            <path android:fillColor="#D3CFDF" android:pathData="M23,27H89L79,39H61L50,80H37L48,39H16Z"/>
+            <path android:fillColor="#FFFFFF" android:pathData="M23,27H89L82,31H26L16,39Z"/>
+            <path android:fillColor="#827798" android:pathData="M57,35H79L89,27L79,39H61L50,80H37L46,75Z"/>
+          </vector>""".strip())
+
+          def brand(m):
+              tag = m[0]
+              if 'LaunchActivity' in tag or '<application' in tag or '<activity-alias' in tag:
+                  tag = re.sub(r'android:(roundIcon|icon)="[^"]*"', r'android:\1="@drawable/texgram_icon"', tag)
+                  tag = re.sub(r'android:label="[^"]*"', 'android:label="TexGram"', tag)
+              return tag
+
+          for folder in ['TMessagesProj','TMessagesProj_App']:
+              for f in Path(folder).rglob('AndroidManifest*.xml'):
+                  s = f.read_text()
+                  out = re.sub(r'<(?:application|activity-alias|activity)\b[^>]*>', brand, s)
+                  if out != s:
+                      f.write_text(out)
+
+          f = ui/'LaunchActivity.java'
+          s = f.read_text()
+
+          m = re.search(r'(?m)^    (?:protected|public) void onResume\s*\(\s*\)\s*\{', s)
+          assert m, 'LaunchActivity.onResume missing'
+
+          f.write_text(s[:m.end()]+' TexGramMods.attach(this);'+s[m.end():])
+
+          (ui/'TexGramMods.java').write_text("""
+          package org.telegram.ui;
+
+          import android.app.Activity;
+          import android.widget.*;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.graphics.drawable.GradientDrawable;
+
+          final class TexGramMods {
+            static void attach(Activity a) {
+              a.getWindow().getDecorView().post(() -> {
+
+                if (a.isFinishing() || a.isDestroyed()) return;
+
+                View root = a.findViewById(android.R.id.content);
+
+                if (!(root instanceof FrameLayout) ||
+                    root.findViewWithTag("tg.mods") != null) return;
+
+                float d = a.getResources().getDisplayMetrics().density;
+
+                TextView b = new TextView(a);
+                b.setTag("tg.mods");
+                b.setText("✦ Mods");
+                b.setTextColor(0xffffffff);
+                b.setGravity(Gravity.CENTER);
+
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(0xff702bc7);
+                bg.setCornerRadius(24*d);
+
+                b.setBackground(bg);
+                b.setElevation(6*d);
+
+                FrameLayout.LayoutParams p =
+                  new FrameLayout.LayoutParams(
+                    (int)(94*d),
+                    (int)(48*d),
+                    Gravity.TOP|Gravity.END);
+
+                p.topMargin=(int)(96*d);
+                p.rightMargin=(int)(12*d);
+
+                ((FrameLayout)root).addView(b,p);
+
+                b.setOnClickListener(v -> {
+
+                  android.content.SharedPreferences prefs =
+                    a.getSharedPreferences("tg.mods",0);
+
+                  EditText e = new EditText(a);
+
+                  e.setGravity(Gravity.CENTER);
+                  e.setInputType(2);
+
+                  e.setFilters(new android.text.InputFilter[]{
+                    new android.text.InputFilter.LengthFilter(12)});
+
+                  e.setText(prefs.getString("stars","0"));
+                  e.setSelectAllOnFocus(true);
+
+                  new android.app.AlertDialog.Builder(
+                    a,android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("TexGram Mods • ДЕМО")
+                    .setMessage("★ Визуальный баланс только в этом окне. Реальные звёзды не меняются.")
+                    .setView(e)
+                    .setPositiveButton("Сохранить",
+                      (dialog,id) ->
+                        prefs.edit().putString("stars",
+                        e.length()==0?"0":e.getText().toString()).apply())
+                    .setNeutralButton("Сбросить",
+                      (dialog,id) ->
+                        prefs.edit().remove("stars").apply())
+                    .setNegativeButton("Закрыть",null)
+                    .show();
+                });
+              });
+            }
+          }
+          """)
+
+          print("TexGram Mods installed")
 
       - name: Setup Java
         uses: actions/setup-java@v5
@@ -30,7 +166,7 @@ jobs:
       - name: Setup Android
         uses: android-actions/setup-android@v4
         with:
-          packages: 'platform-tools'
+          packages: platform-tools
 
       - name: Install Android components
         run: |
@@ -39,22 +175,21 @@ jobs:
             "ndk;27.2.12479018" \
             "cmake;3.22.1"
 
-      - name: Prepare project
+      - name: Build TexGram
         run: |
           chmod +x gradlew
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-
-      - name: Build TexGram
-        run: |
           ./gradlew :TMessagesProj_App:assembleAfatDebug \
             --no-daemon \
             --max-workers=2 \
             --stacktrace
 
-      - name: Upload APK
+          cp "$(find TMessagesProj_App/build/outputs/apk -name '*.apk' -print -quit)" TexGram.apk
+
+      - name: Upload TexGram APK
         uses: actions/upload-artifact@v7
         with:
           name: TexGram-Test
-          path: TMessagesProj_App/build/outputs/apk/**/*.apk
+          path: TexGram.apk
           if-no-files-found: error
           retention-days: 7
